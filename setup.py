@@ -5,11 +5,11 @@ setup(
     version="1.0.0+mars3.10.2.6",
     description=(
         "FlashPrefill: instantaneous pattern discovery and thresholding for "
-        "ultra-fast long-context prefilling -- Mars X201 / HTHPCC port"
+        "ultra-fast long-context prefilling -- Mars GPU / HTHPCC port"
     ),
     long_description=(
         "Port of the FlashPrefill reference implementation (Triton kernels) "
-        "to the Mars X201 GPU / HTHPCC (hpcc/mars) stack. Pure-Python + "
+        "to the Mars GPU / HTHPCC (hpcc/mars) stack. Pure-Python + "
         "Triton package; no native extension, no cu-bridge build required."
     ),
     packages=["flash_prefill"],

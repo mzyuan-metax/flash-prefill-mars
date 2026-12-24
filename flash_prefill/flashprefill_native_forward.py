@@ -50,7 +50,7 @@ def compute_mean_vector(
         other=0.0
     ) # (block, d)
 
-    # Mars X201 backend gap: tl.sum on bf16 tiles fails MLIR->LLIR translation
+    # Mars GPU backend gap: tl.sum on bf16 tiles fails MLIR->LLIR translation
     # (unrealized i16->bf16 conversion); accumulate in fp32 instead.
     q_sum = tl.sum(q.to(tl.float32), axis=0) # (d,)
 

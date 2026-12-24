@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Minimal functional verification of FlashPrefill ops on Mars X201 (HTHPCC).
+"""Minimal functional verification of FlashPrefill ops on Mars GPU (HTHPCC).
 
 The upstream repository ships no tests, so this script exercises the Triton
 kernels on the real GPU against a dense PyTorch attention reference:

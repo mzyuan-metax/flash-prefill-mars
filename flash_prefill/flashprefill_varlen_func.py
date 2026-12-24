@@ -74,7 +74,7 @@ def compute_mean_vector_varlen(
         other=0.0
     )
 
-    # Mars X201 backend gap: tl.sum on bf16 tiles fails MLIR->LLIR translation
+    # Mars GPU backend gap: tl.sum on bf16 tiles fails MLIR->LLIR translation
     # (unrealized i16->bf16 conversion); accumulate in fp32 instead.
     q_sum = tl.sum(q.to(tl.float32), axis=0)
     
@@ -230,7 +230,7 @@ def get_score_sub_max_configs():
             for w in warps:
                 for s in stages:
                     # 过滤掉一些可能不合理的组合
-                    # Mars X201: 128x128 fp32 tiles with num_stages>=4 spill
+                    # Mars GPU: 128x128 fp32 tiles with num_stages>=4 spill
                     # >4KB/thread of private memory and fail at kernel launch;
                     # skip that band (verified on real hardware).
                     if q == 128 and k == 128 and s >= 4:
@@ -322,7 +322,7 @@ def get_score_max_configs():
         for k in k_tiles:
             for w in warps:
                 for s in stages:
-                    # Mars X201: same private-memory spill band as
+                    # Mars GPU: same private-memory spill band as
                     # get_score_sub_max_configs (128x128 tiles, stages>=4).
                     if q == 128 and k == 128 and s >= 4:
                         continue

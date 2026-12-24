@@ -1,6 +1,6 @@
 # AGENTS.md — flash-prefill-mars
 
-FlashPrefill 1.0 在 **Mars X201 GPU / HTHPCC（hpcc/mars）栈** 上的移植树。
+FlashPrefill 1.0 在 **Mars GPU / HTHPCC（hpcc/mars）栈** 上的移植树。
 
 - **上游源**：`https://github.com/qhfan/flashprefill.git`（实际解析为 `qhfan/FlashPrefill`，
   论文 "FlashPrefill: Instantaneous Pattern Discovery and Thresholding for Ultra-Fast
@@ -9,7 +9,7 @@ FlashPrefill 1.0 在 **Mars X201 GPU / HTHPCC（hpcc/mars）栈** 上的移植�
 - **栈定位**：纯 Python + Triton 包（`flash_prefill/` 两个模块、4 类 Triton kernel：
   块均值 / 块打分 / 阈值选块 / 块稀疏 flash 前向）。**无 CUDA C++/csrc、无 native
   extension**，因此不需要 cu-bridge 编译链，wheel 为 `py3-none-any`。
-- **验证环境**：Mars X201（htcore1000，64-lane warp）真卡，HTHPCC SDK 3.10.2.6，
+- **验证环境**：Mars GPU（htcore1000，64-lane warp）真卡，HTHPCC SDK 3.10.2.6，
   torch 2.13.0+mars3.10.2.6，triton 3.6.0+mars3.10.2.6（hcTriton），Python 3.12。
   真卡功能验证全部通过（见下文「验证数据」）。
 
@@ -64,7 +64,7 @@ CUDA_VISIBLE_DEVICES=0 ~/venv-prefill/bin/python tests/test_flash_prefill_mars.p
 
 判过标准：输出全有限，`max|diff|` fp16 ≤ 2e-2、bf16 ≤ 5e-2。
 
-## 真卡验证数据（Mars X201，CUDA_VISIBLE_DEVICES=0，2026-12-18）
+## 真卡验证数据（Mars GPU，CUDA_VISIBLE_DEVICES=0，2026-12-18）
 
 | 用例 | dtype | max\|diff\| vs dense 参考 | 结果 |
 |---|---|---|---|
@@ -102,7 +102,7 @@ last_n_blocks_full=2`，S=1024）：fp16/bf16 输出均全有限、量级正常
    fp16 路径同样受益（均值向量精度略升）。
 5. **varlen 阈值 kernel autotune 配置裁剪**（`get_score_sub_max_configs` /
    `get_score_max_configs`）：`Q_TILE_SIZE=128 且 K_TILE_SIZE=128 且
-   num_stages>=4` 的配置在 X201 上寄存器溢出到 private memory 超系统上限
+   num_stages>=4` 的配置在 Mars GPU 上寄存器溢出到 private memory 超系统上限
    （4KB/thread，实测请求 5–6KB/thread），launch 报
    `Triton Error [HPCC]: memory size or pointer value too large to fit in 32 bit`
    （伴随 HCR `hc_platform.cpp: Error in allocating private memory`）。
@@ -117,7 +117,7 @@ last_n_blocks_full=2`，S=1024）：fp16/bf16 输出均全有限、量级正常
 - **torch.compile 不可用**（见适配 3）：`deal_output_score`/`normalize_scores`
   为 eager torch 实现，超长序列下该主机端部分耗时高于编译融合版，属栈限制非算法限制。
 - **bf16 tile 级 `tl.sum` 缺口**：已在算子内绕开（fp32 累加）；其他代码若在
-  X201 上对 bf16 tile 用 `tl.sum` 会踩同一坑。
+  Mars GPU 上对 bf16 tile 用 `tl.sum` 会踩同一坑。
 - **大 tile 高 stage 配置被裁剪**：见适配 5；若未来后端修复 private memory
   溢出，可恢复完整配置表。
 - **算子约束（上游固有）**：自注意力 prefill（key_len == query_len）；
@@ -132,6 +132,6 @@ last_n_blocks_full=2`，S=1024）：fp16/bf16 输出均全有限、量级正常
 ## 铁律自查
 
 - 全树无团队受限字样（按受限词表大小写不敏感 grep 为零；硬件/栈名一律
-  "Mars X201"、"HTHPCC / hpcc / mars"）。
+  "Mars GPU"、"HTHPCC / hpcc / mars"）。
 - 无任何 CI 配置（.github/、.gitlab-ci.yml、azure-pipelines.yml、.travis.yml、.ci/）。
 - 不含离线机 IP/口令等运维信息。
