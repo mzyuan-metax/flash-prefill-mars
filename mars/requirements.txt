@@ -1,0 +1,9 @@
+# flash_prefill runtime dependencies (single source of truth)
+#
+# Python project -> requirements.txt (per repo convention). Exact versions
+# below are the verified baseline on the Mars HTHPCC stack; the Mars torch /
+# triton builds are provided by the platform base environment (hcPyTorch /
+# hcTriton), not by PyPI. See AGENTS.md for the isolated-venv install flow.
+
+torch==2.13.0+mars3.10.2.6
+triton==3.6.0+mars3.10.2.6

@@ -64,6 +64,10 @@ CUDA_VISIBLE_DEVICES=0 ~/venv-prefill/bin/python tests/test_flash_prefill_mars.p
 
 判过标准：输出全有限，`max|diff|` fp16 ≤ 2e-2、bf16 ≤ 5e-2。
 
+> 2026-12-24 起功能测试以 `mars/tests/` 套件为准（一键 `bash mars/tests/run_all.sh`，
+> 覆盖矩阵与用例见下文「测试覆盖明细」）；`tests/test_flash_prefill_mars.py` 为
+> 12-18 首轮验证脚本，保留作历史入口（新套件为其超集）。
+
 ## 真卡验证数据（Mars GPU，CUDA_VISIBLE_DEVICES=0，2026-12-18）
 
 | 用例 | dtype | max\|diff\| vs dense 参考 | 结果 |
@@ -79,6 +83,45 @@ CUDA_VISIBLE_DEVICES=0 ~/venv-prefill/bin/python tests/test_flash_prefill_mars.p
 另做稀疏路径 sanity（默认阈值参数 `attention_sink=2, window=4, alpha=0.7,
 last_n_blocks_full=2`，S=1024）：fp16/bf16 输出均全有限、量级正常
 （max|o| ≈ 3.3 / 2.9，mean|o| ≈ 0.076）。autotune 全配置基准跑通，无 HCR 报错。
+
+## 测试覆盖明细（2026-12-24 功能测试闭环）
+
+**覆盖类别**：算子 + 函数 API（纯算子库，无 CLI/服务/Web，不建对应清单）。
+**覆盖率结论**：算子 11/11（8 Triton kernel + 3 主机端 helper），用例级 12/12 PASS，
+覆盖率 100%；函数 API 9/14，支持率 64%（不支持项逐条含原因：上游未实现/栈限制/离线依赖缺失）。
+清单：`mars/reports/ops-coverage.md`、`mars/reports/api-coverage.md`；
+测试代码：`mars/tests/`（一键运行 `bash mars/tests/run_all.sh`，先 test_api 后 test_ops）。
+
+本轮（2026-12-24，Mars GPU，CUDA_VISIBLE_DEVICES=1，flock 排队；venv-prefill 按 HEAD
+重建 wheel 后 `--force-reinstall` 安装，安装物与 HEAD 对应）真机实测：
+
+API 契约（test_api.py，10/10 PASS）：包导出 / 入口签名与默认值 / autograd forward-only /
+`deal_output_score` 4 组参数对独立循环参考逐值一致 / `normalize_scores` 含 -inf 与全无效行
+一致（atol 1e-6）/ `get_cu_tile_seqlens` 3 组 lens 一致 / `_compat` 装饰器 /
+`block_size==k_stride` 断言 / native+varlen 入口 smoke（有限、写入调用方缓冲、无梯度图，
+max|o| 3.117）。
+
+算子 dense 对拍（test_ops.py，12/12 PASS；判过 fp16 atol 2e-2 / bf16 5e-2）：
+
+| 用例 | dtype | max\|diff\| | 结果 |
+|---|---|---|---|
+| native S=512 Hq=Hk=8 D=64 block=128 | fp16 | 9.77e-04 | PASS |
+| native S=512 Hq=Hk=8 D=64 block=128 | bf16 | 7.81e-03 | PASS |
+| native S=256 Hq=8 Hk=2 D=128（GQA） | fp16 | 1.95e-03 | PASS |
+| native S=1024 block=64 | fp16 | 9.77e-04 | PASS |
+| native S=512 block=64 | bf16 | 7.81e-03 | PASS |
+| native S=512 min_budget=4（top-k 路径） | fp16 | 9.77e-04 | PASS |
+| varlen 2seq 384/256 | fp16 | 9.77e-04（两序列） | PASS |
+| varlen 2seq 384/256 | bf16 | 7.81e-03（两序列） | PASS |
+| varlen 3seq 512/256/128 | fp16 | 9.77e-04 ~ 1.95e-03 | PASS |
+| varlen GQA 2×256 Hq=8 Hk=2 D=128 | fp16 | 1.95e-03（两序列） | PASS |
+| native 稀疏 sanity S=1024 默认阈值 | fp16 | 有限，max\|o\|=2.891 | PASS |
+| varlen 稀疏 sanity 512/384 默认阈值 | bf16 | 有限，max\|o\|=3.297 | PASS |
+
+矩阵规模：native S∈{256,512,1024}、D∈{64,128}、block∈{64,128}、MHA/GQA；
+varlen 2–3 条打包序列。hcTriton 后端缺口如实记录（bf16 tile `tl.sum` 缺口已算子内绕行、
+varlen 阈值 kernel 128×128×stage≥4 配置带裁剪）——见 `mars/reports/ops-coverage.md`
+「已知编译器缺口与规避」节与下文适配清单 4/5。
 
 ## 适配清单（上游 → 本树）
 
