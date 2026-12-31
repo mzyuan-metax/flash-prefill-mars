@@ -1,111 +1,123 @@
 # flash-prefill-mars
 
-## 1. 概述
+[中文版](README_CN.md)
 
-FlashPrefill 是论文「FlashPrefill: Instantaneous Pattern Discovery and Thresholding for Ultra-Fast Long-Context Prefilling」的官方实现——基于瞬时模式发现与动态阈值的超长上下文 prefill 稀疏注意力框架。本仓库是其 Mars HTHPCC（hpcc）源码移植版：纯 Python + Triton 包（无 native extension），保持上游算法与接口，kernel 全走 hcTriton，并已在真实 Mars GPU 上完成功能验证。
+## 1. Overview
 
-> 上游源：[qhfan/FlashPrefill](https://github.com/qhfan/FlashPrefill)（许可从上游仓库；本树未附带 LICENSE 文件，上游 README 备份见 `mars/README.orig.md`）。
-> 版本线信息（含 mars 版本标识与 SDK 口径）见 [AGENTS.md](AGENTS.md)。
+FlashPrefill is the official implementation of the paper "FlashPrefill: Instantaneous Pattern Discovery and Thresholding for Ultra-Fast Long-Context Prefilling" — a sparse-attention framework for ultra-long-context prefill based on instantaneous pattern discovery and dynamic thresholding.
 
-**版本小节**：
+This repository is its source port to the Mars HTHPCC stack: a pure Python + Triton package (no native extension) that keeps the upstream algorithm and interfaces, with all kernels running on hcTriton, functionally verified on real Mars GPUs.
 
-| 分支 | 版本 | 特性要点 |
+> Upstream: [qhfan/FlashPrefill](https://github.com/qhfan/FlashPrefill) (license per the upstream repository; this tree ships no LICENSE file — see `mars/README.orig.md` for the upstream README backup).
+> Version-line information (including the mars version identifier and SDK baseline) lives in [AGENTS.md](AGENTS.md).
+
+### Versions
+
+| Branch | Version | Highlights |
 |---|---|---|
-| `main` | 1.0.0 | 当前基线：prefill 块稀疏注意力前向（native + varlen），真卡验证通过 |
+| `main` | 1.0.0 | Current baseline: prefill block-sparse attention forward (native + varlen), verified on real hardware |
 
-## 2. 特性
+## 2. Features
 
-**支持**：
-- 纯 Python + Triton（hcTriton）实现：块均值 / 块打分 / 阈值选块 / 块稀疏 flash 前向四类 kernel
-- native forward（BSHD 定长）与 varlen forward（cu_seqlens 打包变长）
-- fp16 / bf16；MHA / GQA；`min_budget` top-k 强制保留路径
-- wheel 为 `py3-none-any`：构建无需 GPU 与编译器
-- 上游 `fla.utils` 重依赖已内联等价实现（`_compat.py`），离线可构建
+**Supported**:
 
-**不支持 / 已知限制**：
-- 仅前向（无 backward；上游即纯前向算子）
-- `torch.compile` 不可用（相关主机端函数回退 eager，语义不变；栈限制非算法限制）
-- 算子约束（上游固有）：自注意力 prefill（key_len == query_len）；varlen 路径 `block_size == k_stride`；native 路径 `block_size` 建议为 2 的幂且 ≥ Q/K tile
-- 评测/集成脚本（`ruler/`、`mllm/`、`patches/`）未验证（依赖 transformers/vllm/flash_attn 与真实模型权重；导入已适配包名）
-- 大 tile 高 stage 的部分 autotune 配置已裁剪（private memory 溢出规避；详见 AGENTS.md）
+1. Pure Python + Triton (hcTriton) implementation: four kernel families — block mean / block scoring / thresholded block selection / block-sparse flash forward.
+2. Native forward (BSHD fixed-length) and varlen forward (cu_seqlens-packed variable length).
+3. fp16 / bf16; MHA / GQA; `min_budget` top-k forced-keep path.
+4. Wheel is `py3-none-any`: building needs neither GPU nor compiler.
+5. The upstream heavy `fla.utils` dependency is inlined as an equivalent (`_compat.py`), so the tree builds offline.
 
-支持/不支持逐项清单：`mars/reports/ops-coverage.md`、`mars/reports/api-coverage.md`。
+**Unsupported / known limitations**:
 
-## 3. 功能
+1. Forward only (no backward; the upstream is a forward-only operator).
+2. `torch.compile` unavailable (the related host-side functions fall back to eager with identical semantics; a stack limitation, not an algorithmic one).
+3. Operator constraints (inherent to upstream): self-attention prefill (key_len == query_len); `block_size == k_stride` on the varlen path; on the native path `block_size` should be a power of two and ≥ the Q/K tile.
+4. Evaluation/integration scripts (`ruler/`, `mllm/`, `patches/`) are unverified (they need transformers/vllm/flash_attn and real model weights; imports are already adapted to the package name).
+5. Some large-tile high-stage autotune configurations are pruned (private-memory overflow workaround; see AGENTS.md).
 
-核心功能：超长上下文 prefill 阶段的块稀疏注意力前向——先用块均值 + 块打分快速发现竖直/斜线/块稀疏模式，再经动态阈值选块，最后块稀疏 flash 前向只计算被选中的 KV 块。
+Per-item supported/unsupported lists: `mars/reports/ops-coverage.md`, `mars/reports/api-coverage.md`.
 
-**测试覆盖情况**（清单见 `mars/reports/`，逐项数据与复现见 [AGENTS.md](AGENTS.md) §6 与 `mars/tests/`）：
+## 3. Functionality
 
-| 类别 | 结论 |
-|---|---|
-| 算子 | 11/11 支持（8 Triton kernel + 3 主机端 helper），12/12 dense 对拍/sanity 用例通过，覆盖率 100% |
-| 函数 API | 9/14 支持，支持率 64%（不支持项均为上游未实现/栈限制/离线依赖缺失，逐条含原因） |
+Core capability: block-sparse attention forward for the prefill stage of ultra-long contexts:
 
-矩阵规模：native S∈{256, 512, 1024}、D∈{64, 128}、block∈{64, 128}、MHA/GQA(Hq8/Hk2)；varlen 2–3 条打包序列（最长 512）。
+1. Block mean + block scoring quickly discover vertical / diagonal / block-sparse patterns.
+2. A dynamic threshold selects the KV blocks to keep.
+3. The block-sparse flash forward computes only the selected KV blocks.
 
-## 4. 提示词
+**Test coverage** (lists in `mars/reports/`; per-item data and reproduction in [AGENTS.md](AGENTS.md) §6 and `mars/tests/`):
+
+| Category | Conclusion | List |
+|---|---|---|
+| Operators | 11/11 supported (8 Triton kernels + 3 host-side helpers); 12/12 dense-parity/sanity cases pass, 100% coverage | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| Function API | 9/14 supported, 64% support rate (unsupported items are all upstream-unimplemented / stack-limited / offline-dependency-missing, each with a reason) | [api-coverage.md](mars/reports/api-coverage.md) |
+
+Matrix scale: native S ∈ {256, 512, 1024}, D ∈ {64, 128}, block ∈ {64, 128}, MHA/GQA (Hq8/Hk2); varlen with 2–3 packed sequences (up to 512).
+
+## 4. Prompt
+
+Copy the following prompt to an AI agent (full version and constraints: [mars/PROMPT.md](mars/PROMPT.md)):
 
 ```text
-在 Mars HTHPCC 真机（GPU 经 flock 排队，CUDA_VISIBLE_DEVICES=1）上：
-1. 检测环境：ht-smi 查空闲卡；确认 ~/venv-prefill、/opt/hpcc、~/fa-venv 基座存在
-2. 同步源码后构建纯 Python wheel：python3 setup.py bdist_wheel -d dist
-3. 隔离 venv 离线安装：pip install --no-index --no-deps <wheel>
-4. export HPCC_PATH=/opt/hpcc（import torch 前必须）+ PYTHONPATH 带基座 site-packages
-5. 一键测试：bash mars/tests/run_all.sh（dense 对拍 + API 契约）
-6. 测试后 ht-smi 复核无残留进程，释放 GPU
-完整版与约束见 mars/PROMPT.md。
+On a Mars HTHPCC real machine (GPU queued via flock, CUDA_VISIBLE_DEVICES=1):
+1. Detect the environment: check free cards with ht-smi; confirm ~/venv-prefill, /opt/hpcc and the ~/fa-venv base exist
+2. Build the pure-Python wheel after syncing the source: python3 setup.py bdist_wheel -d dist
+3. Install offline into the isolated venv: pip install --no-index --no-deps <wheel>
+4. export HPCC_PATH=/opt/hpcc (required before import torch) + PYTHONPATH pointing at the base site-packages
+5. Run the full suite: bash mars/tests/run_all.sh (dense parity + API contracts)
+6. After testing, re-check with ht-smi that no processes remain, and release the GPU
+See mars/PROMPT.md for the full version and constraints.
 ```
 
-## 5. 编译
+## 5. Build
 
-纯 Python 包，构建无需 GPU/编译器（任何有 setuptools 的机器可构建）；运行需 hpcc 平台 torch 与 triton（hcTriton）。
+Pure Python package: building needs no GPU or compiler (any machine with setuptools); running requires platform torch and triton (hcTriton). See [AGENTS.md](AGENTS.md) for the full build environment, dependencies and on-machine notes.
 
 ```bash
 python3 setup.py bdist_wheel -d dist
 ```
 
-完整构建环境、依赖与实机注意事项见 [AGENTS.md](AGENTS.md)。
-
-## 6. 验证
+## 6. Verification
 
 ```bash
 flock -w 7200 "$HOME/.gpu-test.lock" \
   env CUDA_VISIBLE_DEVICES=1 bash mars/tests/run_all.sh
 ```
 
-测试条件：Mars GPU 真卡；上游无测试，本树新增脚本以放宽阈值（稀疏退化为全选）方式要求块稀疏 kernel 还原 dense attention，fp16/bf16（MHA/GQA/varlen）与 fp32 dense 参考在精度内一致；另有默认阈值 sanity 与 API 契约/主机端 helper 对拍。逐项测试数据见 [AGENTS.md](AGENTS.md)。
+Test conditions, per-item data and methodology are in [AGENTS.md](AGENTS.md); in short:
 
-## 7. 运行（Demo）
+1. Real Mars GPU; the upstream ships no tests, so this tree adds scripts that relax the sparsity threshold to select-all, requiring the block-sparse kernels to reproduce dense attention.
+2. fp16/bf16 (MHA/GQA/varlen) must match the fp32 dense reference within tolerance; default-threshold sanity cases and API-contract / host-helper parity checks are included.
 
-安装 wheel 后在 Python 中调用 `flash_prefill` 包接口：
+## 7. Run (Demo)
+
+After installing the wheel, call the `flash_prefill` package interfaces from Python:
 
 ```python
 from flash_prefill import flash_prefill, flash_prefill_varlen_func
 ```
 
-- Demo 案例：`mars/tests/test_ops.py`（dense 还原验证，兼作用法示例）
-- 模型：算子库，面向超长上下文 prefill 稀疏注意力；`ruler/`、`mllm/` 集成脚本未验证，详见 [AGENTS.md](AGENTS.md)
-- 算子性能：autotune 全配置基准已在真卡跑通；逐项数据见 [AGENTS.md](AGENTS.md)
+1. Demo cases: `mars/tests/test_ops.py` (dense-reproduction verification, doubling as usage examples).
+2. Model: an operator library targeting block-sparse attention for ultra-long-context prefill; the `ruler/`, `mllm/` integration scripts are unverified — see [AGENTS.md](AGENTS.md).
+3. Operator performance: the autotune full-configuration baseline runs on the real card; ledger and numbers in [mars/PERF.md](mars/PERF.md).
 
 ## 8. Requirements
 
-- **硬件**：Mars GPU
-- **软件门槛**：HTHPCC SDK ≥ 3.10.2（驱动 + `/opt/hpcc` 工具链）
-- **关键依赖**：
+1. **Hardware**: Mars GPU.
+2. **Software baseline**: HTHPCC SDK ≥ 3.10.2 (driver + `/opt/hpcc` toolchain).
+3. **Key dependencies**:
 
-| 依赖 | 版本 |
+| Dependency | Version |
 |---|---|
-| torch（hcPyTorch） | 2.13.0（平台基座环境提供） |
-| triton（hcTriton） | 3.6.0（平台基座环境提供） |
-| Python | 3.12 |
+| torch (hcPyTorch) | 2.13.0 (provided by the platform base environment) |
+| triton (hcTriton) | 3.6.0 (provided by the platform base environment) |
 
-精确版本锁定与安装：[mars/requirements.txt](mars/requirements.txt) + [mars/scripts/install_deps.sh](mars/scripts/install_deps.sh)（离线感知）。
+Exact version locks and installation: [mars/requirements.txt](mars/requirements.txt) + [mars/scripts/install_deps.sh](mars/scripts/install_deps.sh) (offline-aware).
 
-## 9. Release 情况
+## 9. Release Status
 
-各版本以 tag 发布，预编译 wheel 见附件；见 [Releases](../../releases) 页。
-许可与引用：许可从上游仓库（本树未附带 LICENSE 文件）。若对您的研究有帮助，请引用原始工作：
+Each version is published as a tag with the prebuilt wheel attached; see the [Releases](https://github.com/mzyuan-metax/flash-prefill-mars/releases) page.
+License and citation: the license follows the upstream repository (this tree ships no LICENSE file). If this work helps your research, please cite the original:
 
 ```latex
 @article{fan2026flashprefill,
@@ -120,9 +132,9 @@ from flash_prefill import flash_prefill, flash_prefill_varlen_func
 }
 ```
 
-本实现基于 [MInference](https://github.com/microsoft/MInference)、[XAttention](https://github.com/mit-han-lab/x-attention) 与 [FlexPrefill](https://github.com/ByteDance-Seed/FlexPrefill)，感谢这些工作的贡献。
+This implementation builds on [MInference](https://github.com/microsoft/MInference), [XAttention](https://github.com/mit-han-lab/x-attention) and [FlexPrefill](https://github.com/ByteDance-Seed/FlexPrefill); thanks to these works.
 
-## 免责声明
+## Disclaimer
 
 本仓库代码基于上游开源项目适配修改，仅供研究测试使用。运行产生的任何系统异常、GPU 硬件损坏、数据丢失等风险，均由使用者自行承担，仓库维护者不承担相关责任。使用即表示同意本声明。联系邮箱：labelnet@foxmail.com。
 
